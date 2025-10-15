@@ -1,0 +1,176 @@
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import precision_score, recall_score, roc_auc_score, confusion_matrix
+from sklearn.datasets import make_classification # Used to generate synthetic data for demonstration
+
+# --- 1. Problem Definition & Data Sourcing Simulation ---
+# The problem is predicting hospital readmission risk (binary classification).
+# We simulate loading structured patient data, where features represent clinical and demographic factors.
+
+# Generate synthetic dataset (1000 patients, 10 features, 5 informative features)
+X, y = make_classification(
+    n_samples=1000, 
+    n_features=10, 
+    n_informative=5, 
+    n_redundant=0, 
+    n_classes=2, 
+    random_state=42, 
+    weights=[0.85, 0.15] # Simulate class imbalance (approx. 15% readmission rate)
+)
+feature_names = [f'Feature_{i}' for i in range(10)]
+df = pd.DataFrame(X, columns=feature_names)
+df['Readmission_Risk'] = y # Target variable: 1 (Readmitted) or 0 (Not Readmitted)
+
+print("--- Data Simulation Complete ---")
+print(f"Total Samples: {df.shape[0]}, Readmission Cases: {df['Readmission_Risk'].sum()}")
+print(df.head())
+print("\n" + "="*50 + "\n")
+
+
+# --- 2. Data Splitting (Train/Validation/Test) ---
+# Split data into three sets (60% Train, 20% Validation, 20% Test)
+X_train_val, X_test, y_train_val, y_test = train_test_split(
+    df.drop('Readmission_Risk', axis=1), 
+    df['Readmission_Risk'], 
+    test_size=0.2, 
+    random_state=42, 
+    stratify=df['Readmission_Risk']
+)
+
+X_train, X_val, y_train, y_val = train_test_split(
+    X_train_val, 
+    y_train_val, 
+    test_size=(0.2 / 0.8), # Recalculate split ratio to get 20% of total data
+    random_state=42, 
+    stratify=y_train_val
+)
+
+print(f"Train set size: {X_train.shape[0]} samples (60%)")
+print(f"Validation set size: {X_val.shape[0]} samples (20%)")
+print(f"Test set size: {X_test.shape[0]} samples (20%)")
+print("\n" + "="*50 + "\n")
+
+
+# --- 3. Preprocessing (Scaling) ---
+# This is a critical step in the workflow for Logistic Regression and Neural Networks.
+# We will use Standardization (mean=0, std=1).
+
+scaler = StandardScaler()
+
+# 3a. Fit scaler ONLY on the training data to prevent data leakage
+X_train_scaled = scaler.fit_transform(X_train)
+
+# 3b. Transform validation and test data using the fitted scaler
+X_val_scaled = scaler.transform(X_val)
+X_test_scaled = scaler.transform(X_test)
+
+print("--- Data Preprocessing: Standardization Complete ---")
+print("Data is scaled and ready for model development.")
+print("\n" + "="*50 + "\n")
+
+
+# --- 4. Model Development & Hyperparameter Tuning ---
+# Model Choice: Logistic Regression (highly interpretable, suitable baseline)
+# In a real scenario, Gradient Boosting Machines (XGBoost) would be preferred for accuracy.
+
+# Define the model
+model = LogisticRegression(random_state=42, solver='liblinear')
+
+# Hyperparameter Tuning (using Validation Set via GridSearchCV)
+# 1. Hyperparameter to tune: 'C' (Inverse of regularization strength - L2 regularization)
+#    - Lower 'C' means stronger regularization, addressing overfitting.
+# 2. Hyperparameter to tune: 'penalty' (L1/L2 regularization type)
+#    - Different penalties constrain coefficients differently, addressing complexity.
+
+param_grid = {
+    'C': [0.01, 0.1, 1.0, 10.0],  # Inverse of regularization strength (L2)
+    'penalty': ['l2']             # Type of regularization
+}
+
+print("--- Model Tuning (GridSearch) Initiated ---")
+
+# Use GridSearchCV on the training/validation data
+grid_search = GridSearchCV(
+    estimator=model, 
+    param_grid=param_grid, 
+    scoring='recall', # Optimize for Recall (minimizing False Negatives is critical for patient risk)
+    cv=5, 
+    verbose=1, 
+    n_jobs=-1
+)
+
+grid_search.fit(X_train_val, y_train_val)
+
+best_model = grid_search.best_estimator_
+
+print("--- Model Training Complete ---")
+print(f"Best Hyperparameters found: {grid_search.best_params_}")
+print("\n" + "="*50 + "\n")
+
+
+# --- 5. Evaluation (Using the unseen Test Set) ---
+# Select 2 evaluation metrics: Recall and Precision
+
+y_pred = best_model.predict(X_test_scaled)
+y_proba = best_model.predict_proba(X_test_scaled)[:, 1] # Probability of readmission
+
+# Required Metric 1: Precision
+precision = precision_score(y_test, y_pred)
+# Required Metric 2: Recall
+recall = recall_score(y_test, y_pred)
+# Additional Metric: AUC-ROC (KPI from Part 1)
+auc_roc = roc_auc_score(y_test, y_proba)
+# Confusion Matrix (as required in Case Study)
+cm = confusion_matrix(y_test, y_pred)
+
+print("--- Final Model Evaluation on Test Set ---")
+print(f"Precision (How accurate are our High-Risk flags?): {precision:.4f}")
+print(f"Recall (Did we catch all the readmissions?): {recall:.4f}")
+print(f"AUC-ROC Score (Overall ability to discriminate): {auc_roc:.4f}")
+print("\n--- Confusion Matrix (Hypothetical) ---")
+print("  | Pred: No Readmit | Pred: Readmit")
+print(f"Actual No Readmit (TN/FP): {cm[0, 0]} | {cm[0, 1]}")
+print(f"Actual Readmit (FN/TP):    {cm[1, 0]} | {cm[1, 1]}")
+print("\n" + "="*50 + "\n")
+
+
+# --- 6. Deployment & Critical Analysis Simulation ---
+# Simulating the explanation needed for clinical deployment (SHAP concept)
+
+def explain_prediction(model, scaler, sample_data, feature_names):
+    """
+    Simulates a feature importance output for a single patient (like SHAP values).
+    This helps address the hospital's need for interpretability.
+    """
+    # Get the coefficients (importance scores for Logistic Regression)
+    coefficients = model.coef_[0]
+    
+    # Create a DataFrame to view feature importance
+    importance = pd.Series(coefficients, index=feature_names).sort_values(ascending=False)
+    
+    print("--- Individual Patient Prediction Explanation (Mock) ---")
+    print(f"Model Prediction: {'READMISSION LIKELY' if model.predict(sample_data.values.reshape(1, -1))[0] == 1 else 'LOW READMISSION RISK'}")
+    print("\nTop 3 Driving Factors for this Prediction:")
+    
+    # List top 3 positive coefficients (pushing risk up)
+    for i in range(3):
+        feature = importance.index[i]
+        score = importance.iloc[i]
+        print(f"  - {feature}: Contribution Score = {score:.4f} (Positive: Pushing towards readmission)")
+        
+    print("\nNote: In a real system (e.g., with XGBoost), SHAP values would be used to provide precise, personalized risk attribution.")
+
+# Select the first patient from the test set for simulation
+patient_sample = X_test.iloc[[0]]
+patient_sample_scaled = X_test_scaled[0].reshape(1, -1)
+explain_prediction(best_model, scaler, patient_sample, X_test.columns)
+
+# Critical Thinking Note (Concept Drift Monitoring): 
+# Post-deployment, a simple check would be to monitor if the average 'Readmit' prediction 
+# probability drifts too far from the average prediction seen in the training/test set 
+# (e.g., if the average probability jumps from 0.15 to 0.50 unexpectedly).
+print("\n[Concept Drift Monitoring Placeholder]: Model performance (AUC/Recall) must be re-evaluated")
+print("against new ground-truth data every quarter to detect and address concept drift.")
